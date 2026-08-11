@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Model Evaluation Dashboard</title>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<style>
+  :root {
+    --bg: #0e1116; --panel: #161b22; --panel-2: #1c2230; --border: #262d3a;
+    --text: #e6edf3; --muted: #8b95a5; --accent: #4c8dff; --accent-dim: #1f3a63;
+    --good: #3fb950; --bad: #f85149; --amber: #d29922; --radius: 10px;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans);
+         font-size: 14px; line-height: 1.5; }
+  a { color: var(--accent); }
+  .app { display: grid; grid-template-columns: 240px 1fr; min-height: 100vh; }
+  .sidebar { background: var(--panel); border-right: 1px solid var(--border);
+             padding: 20px 14px; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600;
+           font-size: 15px; margin-bottom: 24px; padding: 0 6px; }
+  .brand .dot { width: 10px; height: 10px; border-radius: 3px; background: var(--accent); }
+  .nav-label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+               color: var(--muted); padding: 0 8px; margin: 4px 0 8px; }
+  .exp-item { display: flex; justify-content: space-between; align-items: center;
+              padding: 8px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 2px; }
+  .exp-item:hover { background: var(--panel-2); }
+  .exp-item.active { background: var(--accent-dim); color: #fff; }
+  .exp-item .count { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .main { padding: 24px 28px; overflow: auto; }
+  .head { display: flex; justify-content: space-between; align-items: flex-end;
+          margin-bottom: 20px; flex-wrap: wrap; gap: 12px; }
+  h1 { font-size: 20px; margin: 0 0 4px; font-weight: 600; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px,1fr));
+           gap: 12px; margin-bottom: 22px; }
+  .card { background: var(--panel); border: 1px solid var(--border);
+          border-radius: var(--radius); padding: 14px 16px; }
+  .card .k { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .card .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .panel { background: var(--panel); border: 1px solid var(--border);
+           border-radius: var(--radius); padding: 16px 18px; margin-bottom: 20px; }
+  .panel h2 { font-size: 14px; margin: 0 0 14px; font-weight: 600; }
+  .row { display: flex; gap: 20px; align-items: center; flex-wrap: wrap;
+         margin-bottom: 14px; }
+  .chip { font-size: 12px; padding: 4px 10px; border-radius: 20px; cursor: pointer;
+          border: 1px solid var(--border); color: var(--muted); user-select: none; }
+  .chip.on { background: var(--accent-dim); border-color: var(--accent); color: #fff; }
+  .chart-wrap { position: relative; height: 300px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border);
+           font-variant-numeric: tabular-nums; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  tr.best td { background: rgba(63,185,80,.06); }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 12px; font-weight: 500; }
+  .b-best { background: rgba(63,185,80,.15); color: var(--good); }
+  .b-done { background: rgba(76,141,255,.15); color: var(--accent); }
+  .b-fail { background: rgba(248,81,73,.15); color: var(--bad); }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px;
+            margin-right: 6px; vertical-align: middle; }
+  .hp { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .metric-select { display: flex; gap: 6px; align-items: center; }
+  select { background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+           border-radius: 6px; padding: 5px 8px; font-size: 13px; }
+  .git { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>
+const { createApp, ref, reactive, computed, watch, nextTick, onMounted } = Vue;
+
+// ---- mock data: mimics what the Express API would return ----
+const PALETTE = ['#4c8dff','#f778ba','#3fb950','#d29922','#a371f7','#f85149','#39c5cf'];
+
+function genRun(id, expId, hp, floor, best) {
+  const metrics = { train_loss: [], val_loss: [], val_acc: [] };
+  for (let s = 0; s < 40; s++) {
+    const decay = Math.exp(-s / 12);
+    const tl = Math.max(floor + 1.4 * decay + (Math.random()-0.5)*0.04, 0);
+    const vl = Math.max(floor + 1.5 * decay + (Math.random()-0.3)*0.06, 0);
+    const acc = Math.min(1 - vl/2 + (Math.random()-0.5)*0.02, 0.999);
+    metrics.train_loss.push(+tl.toFixed(4));
+    metrics.val_loss.push(+vl.toFixed(4));
+    metrics.val_acc.push(+acc.toFixed(4));
+  }
+  const finals = {
+    train_loss: metrics.train_loss.at(-1),
+    val_loss: metrics.val_loss.at(-1),
+    val_acc: metrics.val_acc.at(-1),
+  };
+  return { id, expId, hp, metrics, finals, best,
+           git: Math.random().toString(16).slice(2,9),
+           status: Math.random() < 0.12 ? 'failed' : 'completed' };
+}
+
+const experiments = [
+  { id: 1, name: 'mnist-cnn' },
+  { id: 2, name: 'sentiment-lstm' },
+];
+const runsByExp = {
+  1: [
+    genRun(101, 1, { lr: '3e-4', batch: 64 }, 0.06, false),
+    genRun(102, 1, { lr: '1e-3', batch: 64 }, 0.09, false),
+    genRun(103, 1, { lr: '3e-4', batch: 128 }, 0.05, true),
+  ],
+  2: [
+    genRun(201, 2, { lr: '1e-3', batch: 32 }, 0.28, false),
+    genRun(202, 2, { lr: '5e-4', batch: 32 }, 0.24, true),
+  ],
+};
+
+const app = createApp({
+  setup() {
+    const activeExp = ref(1);
+    const metric = ref('val_loss');
+    const compareOn = reactive({});
+    let chart = null;
+
+    const runs = computed(() => runsByExp[activeExp.value]);
+    const expName = computed(() =>
+      experiments.find(e => e.id === activeExp.value).name);
+
+    const selectedRuns = computed(() =>
+      runs.value.filter(r => compareOn[r.id] !== false));
+
+    const stats = computed(() => {
+      const rs = runs.value;
+      const best = rs.find(r => r.best);
+      const done = rs.filter(r => r.status === 'completed').length;
+      return {
+        total: rs.length,
+        completed: done,
+        bestVal: best ? best.finals[metric.value].toFixed(4) : '—',
+        metrics: 3,
+      };
+    });
+
+    const leaderboard = computed(() =>
+      [...runs.value]
+        .sort((a,b) => a.finals[metric.value] - b.finals[metric.value]));
+
+    function initCompare() {
+      runs.value.forEach(r => { if (compareOn[r.id] === undefined) compareOn[r.id] = true; });
+    }
+    initCompare();
+
+    function colorFor(runId) {
+      const idx = runs.value.findIndex(r => r.id === runId);
+      return PALETTE[idx % PALETTE.length];
+    }
+
+    function draw() {
+      const ctx = document.getElementById('curve');
+      if (!ctx) return;
+      const datasets = selectedRuns.value.map(r => ({
+        label: `run ${r.id}`,
+        data: r.metrics[metric.value],
+        borderColor: colorFor(r.id),
+        backgroundColor: colorFor(r.id),
+        borderWidth: 2, pointRadius: 0, tension: 0.25,
+      }));
+      const cfg = {
+        type: 'line',
+        data: { labels: [...Array(40).keys()], datasets },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { title: { display: true, text: 'step', color: '#8b95a5' },
+                 grid: { color: '#20262f' }, ticks: { color: '#8b95a5' } },
+            y: { title: { display: true, text: metric.value, color: '#8b95a5' },
+                 grid: { color: '#20262f' }, ticks: { color: '#8b95a5' } },
+          },
+        },
+      };
+      if (chart) chart.destroy();
+      chart = new Chart(ctx, cfg);
+    }
+
+    watch([activeExp, metric, selectedRuns], () => nextTick(draw), { deep: true });
+    watch(activeExp, initCompare);
+    onMounted(() => nextTick(draw));
+
+    function pick(id) { activeExp.value = id; }
+    function toggle(id) { compareOn[id] = !compareOn[id]; }
+
+    return { experiments, activeExp, expName, runs, metric, stats,
+             leaderboard, compareOn, pick, toggle, colorFor, selectedRuns };
+  },
+  template: `
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand"><span class="dot"></span> evaltrack</div>
+      <div class="nav-label">Experiments</div>
+      <div v-for="e in experiments" :key="e.id"
+           class="exp-item" :class="{ active: e.id === activeExp }"
+           @click="pick(e.id)">
+        <span>{{ e.name }}</span>
+        <span class="count">{{ (e.id===1?3:2) }} runs</span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="head">
+        <div>
+          <h1>{{ expName }}</h1>
+          <div class="sub">Compare runs, inspect curves, rank the leaderboard.</div>
+        </div>
+        <div class="metric-select">
+          <span class="sub">Metric</span>
+          <select v-model="metric">
+            <option>val_loss</option>
+            <option>train_loss</option>
+            <option>val_acc</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="cards">
+        <div class="card"><div class="k">Total runs</div><div class="v">{{ stats.total }}</div></div>
+        <div class="card"><div class="k">Completed</div><div class="v">{{ stats.completed }}</div></div>
+        <div class="card"><div class="k">Best {{ metric }}</div><div class="v">{{ stats.bestVal }}</div></div>
+        <div class="card"><div class="k">Metrics tracked</div><div class="v">{{ stats.metrics }}</div></div>
+      </div>
+
+      <div class="panel">
+        <h2>{{ metric }} over training steps</h2>
+        <div class="row">
+          <span class="chip" v-for="r in runs" :key="r.id"
+                :class="{ on: compareOn[r.id] }" @click="toggle(r.id)">
+            <span class="swatch" :style="{ background: colorFor(r.id) }"></span>run {{ r.id }}
+          </span>
+        </div>
+        <div class="chart-wrap"><canvas id="curve"></canvas></div>
+      </div>
+
+      <div class="panel">
+        <h2>Leaderboard — ranked by {{ metric }}</h2>
+        <table>
+          <thead>
+            <tr><th>#</th><th>Run</th><th>Status</th><th>Commit</th>
+                <th>Hyperparams</th><th>Final {{ metric }}</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="(r,i) in leaderboard" :key="r.id" :class="{ best: r.best }">
+              <td>{{ i+1 }}</td>
+              <td><span class="swatch" :style="{ background: colorFor(r.id) }"></span>{{ r.id }}</td>
+              <td>
+                <span v-if="r.best" class="badge b-best">best</span>
+                <span v-else-if="r.status==='failed'" class="badge b-fail">failed</span>
+                <span v-else class="badge b-done">done</span>
+              </td>
+              <td class="git">{{ r.git }}</td>
+              <td class="hp">lr={{ r.hp.lr }} · batch={{ r.hp.batch }}</td>
+              <td>{{ r.finals[metric].toFixed(4) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </main>
+  </div>
+  `,
+});
+app.mount('#app');
+</script>
+</body>
+</html>
